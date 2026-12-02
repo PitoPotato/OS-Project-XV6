@@ -1,0 +1,73 @@
+Lab 4, Part 1 - RISC-V assembly answers
+Build: traps branch, riscv64-linux-gnu-gcc 15.2.0, Makefile's original flags.
+Addresses below are from this repository's user/call.asm after adding the
+sigalarm and sigreturn syscall stubs. All addresses are hexadecimal.
+
+1. Which registers contain function arguments? Where is the value 13?
+
+   The integer calling convention uses a0-a7 for the first arguments that
+   fit in these registers; additional arguments can go on the stack.
+   For printf("%d %d\n", f(8) + 1, 13), a0 holds the format string pointer,
+   a1 holds 12, and a2 holds 13. The format pointer is itself an argument.
+
+   Actual excerpt from main:
+       2c: 4635       li    a2,13
+       2e: 45b1       li    a1,12
+       30: 00001517   auipc a0,0x1
+       34: 8d050513   addi  a0,a0,-1840  # 900 <malloc+0xf2>
+       38: 71e000ef   jal   756 <printf>
+
+2. Where are the calls to f and g in main?
+
+   Neither call remains in main. With the Makefile's -O optimization,
+   the compiler inlines/simplifies the computation: g(8) = 11,
+   f(8) = 11, and f(8) + 1 = 12. The instruction at 0x2e loads that
+   constant directly into a1. The f and g symbols still have code, but
+   main does not call them. The body of f also contains no call to g:
+       1a: 250d       addiw a0,a0,3
+
+3. At what address is printf located?
+
+   printf is at 0x0000000000000756, as shown by this symbol label:
+       0000000000000756 <printf>:
+   The call in main at 0x38 targets the same address, 0x756.
+
+4. What is ra just after the call to printf in main?
+
+   ra is 0x000000000000003c, the address of the instruction immediately
+   after the call. This toolchain/linker has relaxed the call into a
+   4-byte jal rather than the jalr named in the question:
+       38: 71e000ef   jal   756 <printf>
+       3c: 4501       li    a0,0
+   Therefore ra = 0x38 + 4 = 0x3c. Both call forms save the address of
+   the following instruction; ra is not the address of printf itself.
+
+5. Output, little-endian layout, and the big-endian equivalent
+
+   The original snippet prints exactly: HE110 World
+   It does not append a newline. user/endiancheck.c adds a newline only
+   to make the standalone experiment easier to read in the xv6 shell.
+
+   57616 in hexadecimal is E110. This xv6 user printf implementation
+   uses uppercase digits, as seen in user/printf.c.
+   On this little-endian machine, the 32-bit value i = 0x00646c72 has
+   these bytes, in increasing address order:
+       address:  &i+0  &i+1  &i+2  &i+3
+       byte:       72    6c    64    00
+       ASCII:       r     l     d    NUL
+   Thus (char *)&i points to the string "rld", and "Wo" + "rld" = "World".
+
+   On a hypothetical big-endian machine, use i = 0x726c6400 so the bytes
+   at increasing addresses are still 72 6c 64 00. Keep 57616 unchanged:
+   %x formats its numeric value; it does not interpret its memory as
+   a string. The byte-order change matters for the %s argument.
+
+6. What is printed after y= in printf("x=%d y=%d", 3), and why?
+
+   No particular value is defined. The format requires two integer
+   arguments, but only one is supplied. This is undefined behavior in C.
+   In this RISC-V/xv6 calling context, the second %d can consume the
+   leftover value from the a2 argument slot (through printf's varargs
+   handling), which the caller did not set up as a y argument.
+   It is often described as a garbage value; it need not be random,
+   nonzero, or different between runs. There is no fixed numeric answer.
