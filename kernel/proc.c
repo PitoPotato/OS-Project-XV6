@@ -125,6 +125,13 @@ found:
   p->pid = allocpid();
   p->state = USED;
 
+  // Proc slots are reused; a new process starts with alarms disabled.
+  p->alarm_interval = 0;
+  p->alarm_elapsed = 0;
+  p->alarm_handler = 0;
+  p->alarm_active = 0;
+  memset(&p->alarm_saved, 0, sizeof(p->alarm_saved));
+
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
     freeproc(p);

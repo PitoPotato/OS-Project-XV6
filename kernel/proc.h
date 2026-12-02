@@ -97,6 +97,11 @@ struct proc {
   uint64 sz;                   // Size of process memory (bytes)
   pagetable_t pagetable;       // User page table
   struct trapframe *trapframe; // data page for trampoline.S
+  int alarm_interval;          // zero disables periodic alarms
+  int alarm_elapsed;           // user timer ticks in the current interval
+  uint64 alarm_handler;        // user handler address (zero is valid)
+  int alarm_active;            // prevent nested delivery until sigreturn
+  struct trapframe alarm_saved; // interrupted user state, owned by the kernel
   struct context context;      // swtch() here to run process
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
