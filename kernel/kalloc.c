@@ -21,7 +21,18 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
+  int refs[(PHYSTOP - KERNBASE) / PGSIZE];
 } kmem;
+
+static uint
+pageindex(void *pa)
+{
+  uint64 addr = (uint64)pa;
+
+  if (addr % PGSIZE != 0 || addr < (uint64)end || addr >= PHYSTOP)
+    panic("pageindex");
+  return (addr - KERNBASE) / PGSIZE;
+}
 
 void
 kinit()
@@ -35,28 +46,56 @@ freerange(void *pa_start, void *pa_end)
 {
   char *p;
   p = (char *)PGROUNDUP((uint64)pa_start);
-  for (; p + PGSIZE <= (char *)pa_end; p += PGSIZE)
+  for (; p + PGSIZE <= (char *)pa_end; p += PGSIZE) {
+    // Seed the reference that kfree() drops at boot.
+    kmem.refs[pageindex(p)] = 1;
     kfree(p);
+  }
 }
 
-// Free the page of physical memory pointed at by pa,
-// which normally should have been returned by a
-// call to kalloc().  (The exception is when
-// initializing the allocator; see kinit above.)
+void
+krefinc(void *pa)
+{
+  uint index = pageindex(pa);
+
+  acquire(&kmem.lock);
+  if (kmem.refs[index] <= 0)
+    panic("krefinc");
+  kmem.refs[index]++;
+  release(&kmem.lock);
+}
+
+int
+krefunique(void *pa)
+{
+  uint index = pageindex(pa);
+  int unique;
+
+  acquire(&kmem.lock);
+  unique = kmem.refs[index] == 1;
+  release(&kmem.lock);
+  return unique;
+}
+
+// Drop a reference to pa and recycle the page after the last one.
 void
 kfree(void *pa)
 {
   struct run *r;
+  uint index = pageindex(pa);
 
-  if (((uint64)pa % PGSIZE) != 0 || (char *)pa < end || (uint64)pa >= PHYSTOP)
+  acquire(&kmem.lock);
+  if (kmem.refs[index] <= 0)
     panic("kfree");
+  if (--kmem.refs[index] != 0) {
+    release(&kmem.lock);
+    return;
+  }
 
   // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
 
   r = (struct run *)pa;
-
-  acquire(&kmem.lock);
   r->next = kmem.freelist;
   kmem.freelist = r;
   release(&kmem.lock);
@@ -72,8 +111,10 @@ kalloc(void)
 
   acquire(&kmem.lock);
   r = kmem.freelist;
-  if (r)
+  if (r) {
     kmem.freelist = r->next;
+    kmem.refs[pageindex(r)] = 1;
+  }
   release(&kmem.lock);
 
   if (r)
