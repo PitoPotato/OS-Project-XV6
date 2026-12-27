@@ -29,6 +29,7 @@ struct udp_packet {
 };
 
 struct udp_queue {
+  uint64 binding_id;
   struct udp_packet packets[UDP_QUEUE_SIZE];
   int head;
   int tail;
@@ -38,6 +39,7 @@ struct udp_queue {
 // netlock protects the port table and all attached queues.
 // A null entry means the port is unbound.
 static struct udp_queue *ports[UDP_PORT_COUNT];
+static uint64 next_binding_id;
 static struct spinlock netlock;
 
 void
@@ -72,6 +74,7 @@ sys_bind(void)
     return -1;
   }
   memset(q, 0, sizeof(*q));
+  q->binding_id = ++next_binding_id;
   ports[port] = q;
   release(&netlock);
   return 0;
@@ -126,10 +129,60 @@ sys_unbind(void)
 uint64
 sys_recv(void)
 {
-  //
-  // Your code here.
-  //
-  return -1;
+  int dport, maxlen;
+  uint64 src, sport, buf;
+  argint(0, &dport);
+  argaddr(1, &src);
+  argaddr(2, &sport);
+  argaddr(3, &buf);
+  argint(4, &maxlen);
+  if (dport < 0 || dport >= UDP_PORT_COUNT)
+    return -1;
+
+  struct proc *p = myproc();
+  acquire(&netlock);
+  struct udp_queue *q = ports[dport];
+  if (q == 0) {
+    release(&netlock);
+    return -1;
+  }
+
+  uint64 binding_id = q->binding_id;
+  while (q->count == 0) {
+    if (killed(p)) {
+      release(&netlock);
+      return -1;
+    }
+    // Register before releasing netlock so an arriving packet cannot be missed.
+    sleep_prepare(&ports[dport]);
+    release(&netlock);
+    sleep();
+    acquire(&netlock);
+
+    // unbind may have freed the queue, and bind may reuse the same page.
+    q = ports[dport];
+    if (q == 0 || q->binding_id != binding_id) {
+      release(&netlock);
+      return -1;
+    }
+  }
+
+  struct udp_packet packet = q->packets[q->head];
+  q->head = (q->head + 1) % UDP_QUEUE_SIZE;
+  q->count--;
+  release(&netlock);
+
+  // This receiver now owns the packet, even if a user address is invalid.
+  char *payload = packet.buf + sizeof(struct eth) + sizeof(struct ip) + sizeof(struct udp);
+  int n = packet.payload_len;
+  if ((uint32)maxlen < n)
+    n = maxlen;
+  if (copyout(p->pagetable, p->sz, src, (char *)&packet.src, sizeof(packet.src)) < 0 ||
+      copyout(p->pagetable, p->sz, sport, (char *)&packet.sport, sizeof(packet.sport)) < 0 ||
+      copyout(p->pagetable, p->sz, buf, payload, n) < 0)
+    n = -1;
+  kfree(packet.buf);
+  return n;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
