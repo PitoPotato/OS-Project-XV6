@@ -1,3 +1,31 @@
+Question 1
+
+tulip_xmit() can run in interrupt context when the network stack replies
+to ARP. Sleeping there is unsafe, and spinning until a transmission
+finishes would stall other users of the driver. If the next descriptor is
+still owned by the NIC, tulip_xmit() returns an error immediately.
+
+A successful call hands the buffer to the NIC for DMA. The NIC may still
+read it after the call returns, so freeing it then could corrupt the
+transmission or other data using the same page. The driver records the
+buffer in its TX slot and frees it only after the NIC clears OWN, either
+when the completion interrupt scans the ring or just before the slot is
+reused. It clears the saved pointer so the page is freed once. On failure
+the caller still owns the buffer and frees it.
+
+Question 2
+
+With OWN set, the receive descriptor and its buffer are available to the
+NIC. When the NIC clears OWN, the driver can read the completion status
+and take the received buffer. The driver installs a replacement before
+setting OWN again. If no replacement is available, it drops that frame
+and returns the existing buffer to the NIC.
+
+If the driver never sets OWN again, the NIC eventually reaches a slot it
+cannot use and suspends reception. Incoming frames can then be lost.
+After refilling the ring, writing CSR2 tells the NIC to poll for the
+returned descriptors immediately and resume reception if it suspended.
+
 Question 3
 
 Each unread packet keeps one 4096-byte receive page allocated. Limiting
