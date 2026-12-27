@@ -239,9 +239,10 @@ sys_send(void)
   argaddr(3, &bufaddr);
   argint(4, &len);
 
-  int total = len + sizeof(struct eth) + sizeof(struct ip) + sizeof(struct udp);
-  if(total > PGSIZE)
+  int headers = sizeof(struct eth) + sizeof(struct ip) + sizeof(struct udp);
+  if(len < 0 || len > PGSIZE - headers)
     return -1;
+  int total = headers + len;
 
   char *buf = kalloc();
   if(buf == 0){
@@ -279,7 +280,10 @@ sys_send(void)
     return -1;
   }
 
-  tulip_xmit(buf, total);
+  if(tulip_xmit(buf, total) < 0){
+    kfree(buf);
+    return -1;
+  }
 
   return 0;
 }
@@ -382,7 +386,10 @@ arp_rx(char *inbuf)
   memmove(arp->tha, ineth->shost, ETHADDR_LEN);
   arp->tip = inarp->sip;
 
-  tulip_xmit(buf, sizeof(*eth) + sizeof(*arp));
+  if(tulip_xmit(buf, sizeof(*eth) + sizeof(*arp)) < 0){
+    kfree(buf);
+    seen_arp = 0;
+  }
 
   kfree(inbuf);
 }
