@@ -21,8 +21,15 @@ static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 #define UDP_PORT_COUNT (1 << 16)
 #define UDP_QUEUE_SIZE 16
 
+struct udp_packet {
+  char *buf; // original page, also holds the payload
+  uint32 src;
+  uint16 sport;
+  uint16 payload_len;
+};
+
 struct udp_queue {
-  char *packets[UDP_QUEUE_SIZE];
+  struct udp_packet packets[UDP_QUEUE_SIZE];
   int head;
   int tail;
   int count;
@@ -96,7 +103,7 @@ sys_unbind(void)
 
   // Only this caller owns the detached queue and its unread packets.
   for (int i = 0; i < q->count; i++)
-    kfree(q->packets[(q->head + i) % UDP_QUEUE_SIZE]);
+    kfree(q->packets[(q->head + i) % UDP_QUEUE_SIZE].buf);
   kfree(q);
   return 0;
 }
@@ -233,12 +240,50 @@ ip_rx(char *buf, int len)
     printk("ip_rx: received an IP packet\n");
   seen_ip = 1;
 
-  printk("."); // help Tulip receive debugging; delete if you want to.
+  // This stack handles unfragmented IPv4 with a fixed 20-byte IP header.
+  struct ip ip;
+  struct udp udp;
+  int headers = sizeof(struct eth) + sizeof(ip) + sizeof(udp);
+  if (len < headers || len > PGSIZE)
+    goto drop;
 
-  //
-  // Your code here.
-  //
-  
+  // The Ethernet header leaves the IP header unaligned for 32-bit loads.
+  memmove(&ip, buf + sizeof(struct eth), sizeof(ip));
+  if (ip.ip_vhl != 0x45 || ip.ip_p != IPPROTO_UDP ||
+      (ntohs(ip.ip_off) & 0x3fff) != 0) // more fragments or nonzero offset
+    goto drop;
+
+  int ip_len = ntohs(ip.ip_len);
+  if (ip_len < sizeof(ip) + sizeof(udp) || ip_len > len - sizeof(struct eth))
+    goto drop;
+  memmove(&udp, buf + sizeof(struct eth) + sizeof(ip), sizeof(udp));
+  int ulen = ntohs(udp.ulen);
+  if (ulen < sizeof(udp) || ulen > ip_len - sizeof(ip))
+    goto drop;
+
+  uint16 dport = ntohs(udp.dport);
+  acquire(&netlock);
+  struct udp_queue *q = ports[dport];
+  if (q == 0 || q->count == UDP_QUEUE_SIZE) {
+    release(&netlock);
+    goto drop;
+  }
+
+  // Transfer ownership to the queue. recv or unbind will free the page.
+  q->packets[q->tail] = (struct udp_packet){
+    .buf = buf,
+    .src = ntohl(ip.ip_src),
+    .sport = ntohs(udp.sport),
+    .payload_len = ulen - sizeof(udp),
+  };
+  q->tail = (q->tail + 1) % UDP_QUEUE_SIZE;
+  q->count++;
+  wakeup(&ports[dport]);
+  release(&netlock);
+  return;
+
+drop:
+  kfree(buf);
 }
 
 //
@@ -291,7 +336,7 @@ arp_rx(char *inbuf)
 
 //
 // the tulip driver should call net_rx() for each
-// packet received. net_rx() always calls kfree(buf).
+// packet received. net_rx() takes ownership of buf and may queue it.
 //
 void
 net_rx(char *buf, int len)

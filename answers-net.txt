@@ -1,0 +1,11 @@
+Question 3
+
+Each unread packet keeps one 4096-byte receive page allocated. Limiting
+each port to 16 packets bounds its queued packet buffers to 64 KiB,
+excluding the queue itself. Without a limit, a slow or idle reader could
+let incoming traffic exhaust kernel memory. Allocations for unrelated
+processes and devices could then fail, causing a denial of service.
+
+Each port has its own queue. When a queue is full, ip_rx() frees only
+the new packet for that port. Other ports can still receive traffic, so
+one application that stops reading cannot fill another port's queue.
