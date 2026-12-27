@@ -18,6 +18,19 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 // qemu host's ethernet address.
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
+#define UDP_PORT_COUNT (1 << 16)
+#define UDP_QUEUE_SIZE 16
+
+struct udp_queue {
+  char *packets[UDP_QUEUE_SIZE];
+  int head;
+  int tail;
+  int count;
+};
+
+// netlock protects the port table and all attached queues.
+// A null entry means the port is unbound.
+static struct udp_queue *ports[UDP_PORT_COUNT];
 static struct spinlock netlock;
 
 void
@@ -35,11 +48,26 @@ netinit(void)
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
+  int port;
+  argint(0, &port);
+  if (port < 0 || port >= UDP_PORT_COUNT)
+    return -1;
 
-  return -1;
+  acquire(&netlock);
+  if (ports[port] != 0) {
+    release(&netlock);
+    return -1;
+  }
+
+  struct udp_queue *q = kalloc();
+  if (q == 0) {
+    release(&netlock);
+    return -1;
+  }
+  memset(q, 0, sizeof(*q));
+  ports[port] = q;
+  release(&netlock);
+  return 0;
 }
 
 //
@@ -50,10 +78,26 @@ sys_bind(void)
 uint64
 sys_unbind(void)
 {
-  //
-  // Your code here.
-  //
+  int port;
+  argint(0, &port);
+  if (port < 0 || port >= UDP_PORT_COUNT)
+    return -1;
 
+  acquire(&netlock);
+  struct udp_queue *q = ports[port];
+  if (q == 0) {
+    release(&netlock);
+    return -1;
+  }
+  ports[port] = 0;
+  // The table slot remains a valid sleep channel after the queue is freed.
+  wakeup(&ports[port]);
+  release(&netlock);
+
+  // Only this caller owns the detached queue and its unread packets.
+  for (int i = 0; i < q->count; i++)
+    kfree(q->packets[(q->head + i) % UDP_QUEUE_SIZE]);
+  kfree(q);
   return 0;
 }
 
